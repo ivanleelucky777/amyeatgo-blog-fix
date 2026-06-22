@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# 密碼 / 金鑰（WordPress Application Password 等，絕不進版控）
+.env
+*.secret
+secrets.*
+credentials.*
+
+# 編輯器
+.vscode/
+.idea/
+.DS_Store
+
+# 報表輸出可選擇不進版控（如果含大量內文就排除；要留樣本就註解掉下行）
+# reports/*.csv
