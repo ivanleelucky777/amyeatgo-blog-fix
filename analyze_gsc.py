@@ -27,8 +27,63 @@ TOPIC_WORDS = ["推薦", "吃到飽", "美食", "必吃", "好吃", "排行", "�
                "攻略", "親子", "聚餐", "宵夜", "平價", "cp值", "口碑",
                "比較", "值得", "有什麼", "哪家", "哪間"]
 
+# ── 店名 stop-list ────────────────────────────────────
+# 【為什麼需要】TOPIC_WORDS 是純子字串比對，而店名本身常含主題字：
+#   「呀屋火鍋.烤串吃到飽 中壢店」含「吃到飽」、「黃師父真功夫美食」含「美食」。
+#   舊版會把這類品牌詞誤判成主題詞（實測 8,861 曝光中有 7,254＝82% 是店名），
+#   導致「主題詞 CTR」被品牌詞稀釋、結論反轉。
+# 【怎麼來的】逐頁檢視 CSV 的 page×query 實際資料，取「品牌核心字」。
+#   刻意只收品牌獨有的字串，不收「地區＋品類」的通用詞——
+#   例如收「彡食亭」但不收「永和鐵板燒」，收「饗點鍋」但不收「莊敬路火鍋」，
+#   否則會把「永和鐵板燒推薦」這種真主題詞一起殺掉。
+# 【怎麼維護】新增文章後跑本腳本，看末段「剔除稽核」有無漏網的店名。
+BRAND_TOKENS = [
+    # 曝光前段的主力文章
+    "呀屋", "饗點鍋", "響點鍋", "丹丘", "たんきう", "彡食亭", "食亭鐵板燒",
+    "龜巢", "歸巢", "kamecoffee", "來來鵝肉", "幼魚", "早樂子", "哈妮早樂子",
+    "黃師父", "夢幻魔力豬血糕", "蒙虎", "蒙古虎", "上手食客", "王爺王",
+    "大村武", "金久川", "kinhisakawa", "富善", "汆食", "作伙鍋",
+    # 長尾文章
+    "名古屋料亭", "名古屋居酒屋", "大糖甜品", "一杓糖", "愛吃的amy", "amygo",
+    "和睦屋", "mj餐酒館", "仨弄砂鍋煲", "富樂漢堡", "fullersburger",
+    "邑居酒屋", "1pin", "紅紅麻辣", "學院便當", "猛孅", "王鍋屋", "彌敦道",
+    "莉娜廚房", "lenakitchen", "自強鐵板燒", "禾樂", "橘之鄉", "阿國蝦仁羹",
+    "串鯨", "泉記", "kplusmirana", "wifibox", "特樂通", "wiho",
+    "jd美膚傘", "jadedrop", "thegelateria", "石撈",
+]
+
+# 比對前先正規化：GSC 會把查詢拆成「丹 丘」「黃 師父 真 功夫」，
+# 店名也常含 . - _ ｜ 等分隔符，全部剝掉再比對才抓得到。
+_SEP = re.compile(r"[\s.・·\-_｜|、,，/／()（）\[\]【】「」…~～!！?？:：;；'\"“”’]+")
+
+
+def norm(s):
+    """小寫化並剝除空白與分隔符，供店名比對用"""
+    return _SEP.sub("", s.lower())
+
+
+def has_brand(q):
+    """查詢是否含任一店名（正規化後的子字串比對）"""
+    n = norm(q)
+    return any(b in n for b in BRAND_TOKENS)
+
 
 def classify(q):
+    ql = q.lower().strip()
+    # 1) 商家後綴優先：問菜單/評論/地址的，不管含不含店名都是商家查詢
+    if any(ql.endswith(s) or (" " + s) in ql for s in BIZ_SUFFIX):
+        return "商家查詢"
+    # 2) 店名剔除：含店名者一律不歸主題詞（本次修正的重點）
+    if has_brand(q):
+        return "純店名"
+    # 3) 剩下的才輪到主題詞判定
+    if any(w in ql for w in TOPIC_WORDS):
+        return "主題詞"
+    return "純店名"
+
+
+def classify_legacy(q):
+    """修正前的舊邏輯，只保留給末段「剔除稽核」對照用"""
     ql = q.lower().strip()
     has_topic = any(w in ql for w in TOPIC_WORDS)
     has_biz = any(ql.endswith(s) or (" " + s) in ql for s in BIZ_SUFFIX)
@@ -36,7 +91,6 @@ def classify(q):
         return "主題詞"
     if has_biz:
         return "商家查詢"
-    # 沒有主題詞、也沒有後綴 → 多半是純店名
     return "純店名"
 
 
@@ -132,19 +186,49 @@ def main():
     print("  → 對策是【打主題詞】，不是改標題。")
     print("  若兩者 CTR 接近 → 假說不成立，問題出在呈現層，改標題有效。\n")
 
-    # ── 主題詞明細：這是真正值錢的部分 ────────────────
+    # ── 剔除稽核：舊規則判為主題詞、新規則剔除掉的 ──────
     print("=" * 74)
-    print("主題詞查詢明細（曝光前 25）── 這些才是可經營的關鍵字")
+    print("剔除稽核　舊規則誤判為「主題詞」、本次被店名剔除的查詢")
+    print("=" * 74)
+    kicked = [r for r in rows if not r["anchor"]
+              and classify_legacy(r["query"]) == "主題詞"
+              and classify(r["query"]) != "主題詞"]
+    kicked.sort(key=lambda r: -r["imp"])
+    ki = sum(r["imp"] for r in kicked)
+    print(f"共 {len(kicked)} 筆、{ki:,} 曝光被移出主題詞桶。逐條核對是否真為店名：")
+    print(f"{'查詢':<44}{'曝光':>8}{'改判為':>10}")
+    print("-" * 74)
+    for r in kicked:
+        print(f"{r['query'][:42]:<44}{r['imp']:>8,}{classify(r['query']):>10}")
+
+    # ── 主題詞明細：這是真正值錢的部分 ────────────────
+    print("\n" + "=" * 74)
+    print("真正的通用主題詞　全列（不截斷）── 這就是「該加厚哪些詞」的名單")
     print("=" * 74)
     tq = [r for r in rows if not r["anchor"] and classify(r["query"]) == "主題詞"]
     tq.sort(key=lambda r: -r["imp"])
     if not tq:
         print("（沒有任何主題詞流量 —— 這本身就是最重要的結論）")
     else:
-        print(f"{'查詢':<34}{'曝光':>7}{'點擊':>6}{'排名':>7}  頁面")
-        print("-" * 78)
-        for r in tq[:25]:
-            print(f"{r['query'][:32]:<34}{r['imp']:>7,}{r['clk']:>6}{r['pos']:>7.1f}  {short(r['page'])[:26]}")
+        ti_ = sum(r["imp"] for r in tq)
+        tc_ = sum(r["clk"] for r in tq)
+        print(f"共 {len(tq)} 筆　曝光 {ti_:,}　點擊 {tc_:,}　"
+              f"CTR {tc_/ti_*100:.2f}%\n")
+        print(f"{'#':>4} {'查詢':<40}{'曝光':>7}{'點擊':>6}{'排名':>7}  對應頁面")
+        print("-" * 100)
+        for n, r in enumerate(tq, 1):
+            print(f"{n:>4} {r['query'][:38]:<40}{r['imp']:>7,}{r['clk']:>6}"
+                  f"{r['pos']:>7.1f}  {short(r['page'])[:34]}")
+
+        # 另存 CSV，方便當工作名單用
+        out = "reports/topic_queries.csv"
+        with open(out, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            w.writerow(["查詢", "曝光", "點擊", "平均排名", "對應頁面"])
+            for r in tq:
+                w.writerow([r["query"], r["imp"], r["clk"],
+                            r["pos"], unquote(r["page"])])
+        print(f"\n（同一份清單已存成 {out}）")
 
 
 if __name__ == "__main__":

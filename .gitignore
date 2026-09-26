@@ -1,0 +1,3 @@
+gsc-key.json
+*.bak.*
+__pycache__/
